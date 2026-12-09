@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setTabspotAttributes, tabspot } from "../index.ts";
+import { press } from "./fixtures/context.ts";
 
 let instance: ReturnType<typeof tabspot>;
 
@@ -119,5 +120,102 @@ describe("attributes / engine", () => {
       new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
     );
     expect(document.activeElement).toBe(a);
+  });
+});
+
+describe("dynamic declarative roots", () => {
+  const config = '{"root":{},"mover":{"axis":"horizontal"}}';
+  const buttons = "<button>A</button><button>B</button>";
+  const markup = `<div data-tabspot='${config}'>${buttons}</div>`;
+
+  it.each([markup, `<section><article>${markup}</article></section>`])(
+    "discovers a root in inserted markup: %s",
+    async (html) => {
+      document.body.insertAdjacentHTML("beforeend", html);
+      await Promise.resolve();
+
+      const [a, b] = document.querySelectorAll("button");
+      expect(b.tabIndex).toBe(-1);
+      press(a, "ArrowRight");
+      expect(document.activeElement).toBe(b);
+    },
+  );
+
+  it("registers and unregisters when a root declaration changes in place", async () => {
+    document.body.innerHTML = `<div>${buttons}</div>`;
+    const root = document.body.firstElementChild!;
+    const [a, b] = root.querySelectorAll("button");
+    await Promise.resolve();
+    expect(b.hasAttribute("tabindex")).toBe(false);
+
+    root.setAttribute("data-tabspot", config);
+    await Promise.resolve();
+    expect(b.tabIndex).toBe(-1);
+    press(a, "ArrowRight");
+    expect(document.activeElement).toBe(b);
+
+    root.removeAttribute("data-tabspot");
+    await Promise.resolve();
+    expect(b.hasAttribute("tabindex")).toBe(false);
+    press(a, "ArrowRight");
+    expect(document.activeElement).toBe(a);
+  });
+
+  it("discovers an outer root first when both declarations change in one batch", async () => {
+    instance.destroy();
+    const registered: unknown[] = [];
+    instance = tabspot({
+      debug: "basic",
+      logger: (_level, [message, detail]) => {
+        if (message === "root registered") registered.push(detail);
+      },
+    });
+    document.body.innerHTML = `<section><div>${buttons}</div></section>`;
+    const outer = document.body.firstElementChild!;
+    const inner = outer.firstElementChild!;
+    await Promise.resolve();
+
+    inner.setAttribute("data-tabspot", config);
+    outer.setAttribute("data-tabspot", config);
+    await Promise.resolve();
+
+    expect(registered).toEqual([{ el: outer, opts: {} }]);
+  });
+
+  it("cleans up on removal and registers only once per mount", async () => {
+    instance.destroy();
+    const registrations: unknown[] = [];
+    instance = tabspot({
+      debug: "basic",
+      logger: (_level, [message, detail]) => {
+        if (message === "root registered") registrations.push(detail);
+      },
+    });
+    const wrapper = document.createElement("section");
+    wrapper.innerHTML = markup;
+    const root = wrapper.firstElementChild!;
+    const [a, b] = root.querySelectorAll("button");
+    document.body.append(wrapper);
+    root.setAttribute("data-tabspot", config);
+    await Promise.resolve();
+    expect(registrations).toHaveLength(1);
+    expect(b.tabIndex).toBe(-1);
+
+    wrapper.remove();
+    document.body.append(wrapper);
+    await Promise.resolve();
+    expect(registrations).toHaveLength(1);
+
+    wrapper.remove();
+    await Promise.resolve();
+    expect(a.hasAttribute("tabindex")).toBe(false);
+    expect(b.hasAttribute("tabindex")).toBe(false);
+
+    document.body.append(wrapper);
+    await Promise.resolve();
+    expect(registrations).toHaveLength(2);
+    expect(b.tabIndex).toBe(-1);
+    press(a, "ArrowRight");
+    expect(document.activeElement).toBe(b);
   });
 });

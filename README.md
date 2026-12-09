@@ -19,7 +19,7 @@ Declarative arrow-key / Home-End / PageUp-Down / Escape routing for any DOM tree
 - **Roving tabindex** by default: `Tab` enters/leaves the widget as one stop; arrows navigate within.
 - **Activation modes**: real focus, `aria-activedescendant`, a `mark` (class/attribute, default `data-active`), or fully controlled.
 - **Virtualization**: navigate windowed lists/grids out of the box via a small adapter.
-- DOM-driven: a `MutationObserver` marks roots dirty and rebuilds lazily on the next keystroke / focus change.
+- DOM-driven: a `MutationObserver` discovers declarative roots and marks existing roots dirty for lazy rebuilds.
 - Zero runtime dependencies. Tree-shakeable. SSR-safe helper for pre-render.
 
 ## Install
@@ -482,7 +482,11 @@ const props = getTabspotAttributes({ root: {}, mover: { axis: "vertical", cyclic
 // -> { "data-tabspot": "{\"root\":{},\"mover\":{\"axis\":\"vertical\",\"cyclic\":true}}" }
 ```
 
-Spread `props` onto your element during render; the engine picks the root up when it boots in the browser.
+Spread `props` onto your element during render, or write the same `data-tabspot` JSON in HTML. `tabspot()` discovers roots already in the document at startup. While it runs, the observer also registers roots in inserted markup (including inside wrappers) and when a valid root declaration is added to an existing element.
+
+The observer unregisters a root when its declaration is removed or becomes invalid, or when the root leaves the document. Unregistering restores managed tabindex values and clears active markers. Reinserting the root after cleanup registers it again. A move within the document in the same mutation batch keeps the existing registration. Automatic discovery skips declarations that overlap an already registered root.
+
+The existing document-wide observer checks added subtrees and elements whose `data-tabspot` attribute changes. It scans the full document only at startup. Calling `instance.destroy()` stops observation and cleans up the registered roots.
 
 ### Pending observer (`tabspotObserver`)
 

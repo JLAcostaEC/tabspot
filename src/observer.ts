@@ -1,6 +1,6 @@
 import type { Engine } from "./core.ts";
 import { setTabspotAttributes } from "./attributes.ts";
-import { TABSPOT_ATTR } from "./parser.ts";
+import { readTabspotConfig, TABSPOT_ATTR } from "./parser.ts";
 import type { TabspotObserverAPI, TabspotObserverRegistration } from "./types.ts";
 
 interface Pending {
@@ -8,8 +8,10 @@ interface Pending {
   ref: WeakRef<HTMLElement> | null;
 }
 
+const DECLARATION_SELECTOR = `[${TABSPOT_ATTR}]`;
+
 /**
- * Watches the document for relevant attribute/DOM changes and marks roots dirty.
+ * Discovers declarative roots and marks existing roots dirty on relevant changes.
  * Also drives the `tabspotObserver` pending-target queue.
  */
 export class DomReactor {
@@ -27,6 +29,9 @@ export class DomReactor {
       attributes: true,
       attributeFilter: [TABSPOT_ATTR, "tabindex", "disabled", "hidden", "aria-hidden"],
     });
+    for (const el of document.querySelectorAll(DECLARATION_SELECTOR)) {
+      if (el instanceof HTMLElement) this.engine.discoverRoot(el);
+    }
   }
 
   stop(): void {
@@ -71,7 +76,8 @@ export class DomReactor {
     // Deduplicate per root within a single mutation batch: each root is marked
     // dirty at most once, regardless of how many records target it.
     const dirtyRoots = new Set<HTMLElement>();
-    const addedHosts: HTMLElement[] = [];
+    const addedHosts = new Set<Element>();
+    const changedDeclarations = new Set<HTMLElement>();
     const removedRoots = new Set<HTMLElement>();
 
     const flag = (n: Node) => {
@@ -81,12 +87,11 @@ export class DomReactor {
       }
     };
 
-    // A removed node that is (or contains) a registered root which is no longer
-    // connected: the root is gone for good — unregister it (don't leak it).
+    // A move within the observed document keeps the root registered.
     const checkRemovedRoot = (n: Node) => {
-      if (!(n instanceof HTMLElement)) return;
+      if (!(n instanceof Element)) return;
       for (const root of this.engine.rootElements()) {
-        if ((root === n || n.contains(root)) && !root.isConnected) removedRoots.add(root);
+        if (n.contains(root) && !document.documentElement.contains(root)) removedRoots.add(root);
       }
     };
 
@@ -102,25 +107,50 @@ export class DomReactor {
           continue;
         }
         flag(rec.target);
+        if (rec.attributeName === TABSPOT_ATTR && rec.target instanceof HTMLElement) {
+          changedDeclarations.add(rec.target);
+        }
       } else if (rec.type === "childList") {
         // Removed nodes no longer belong to their former parent.
         flag(rec.target);
         rec.addedNodes.forEach((n) => {
-          if (!(n instanceof HTMLElement)) return;
-          if (this.engine.hasRoot(n)) dirtyRoots.add(n);
-          addedHosts.push(n);
+          if (!(n instanceof Element) || !document.documentElement.contains(n)) return;
+          if (n instanceof HTMLElement && this.engine.hasRoot(n)) dirtyRoots.add(n);
+          addedHosts.add(n);
         });
         rec.removedNodes.forEach(checkRemovedRoot);
       }
     }
 
+    for (const el of changedDeclarations) {
+      if (this.engine.hasRoot(el) && !removedRoots.has(el) && !readTabspotConfig(el)?.root) {
+        removedRoots.add(el);
+      }
+    }
     for (const root of removedRoots) this.engine.unregisterRoot(root);
     for (const root of dirtyRoots) {
       if (!removedRoots.has(root)) this.engine.markRootDirty(root);
     }
+
+    // Use final DOM order so a new outer root is considered before nested declarations.
+    const candidates = new Set<Element>();
+    for (const el of changedDeclarations) {
+      if (document.documentElement.contains(el) && el.hasAttribute(TABSPOT_ATTR)) {
+        candidates.add(el);
+      }
+    }
+    for (const host of addedHosts) {
+      if (host.matches(DECLARATION_SELECTOR)) candidates.add(host);
+      for (const el of host.querySelectorAll(DECLARATION_SELECTOR)) candidates.add(el);
+    }
+    for (const el of [...candidates].toSorted((a, b) =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    )) {
+      if (el instanceof HTMLElement) this.engine.discoverRoot(el);
+    }
     for (const host of addedHosts) this.tryMatchPending(host);
 
-    if (dirtyRoots.size > 0 || addedHosts.length > 0) {
+    if (dirtyRoots.size > 0 || addedHosts.size > 0) {
       this.engine.logger.full("mutations processed", {
         records: records.length,
         dirtyRoots: dirtyRoots.size,
@@ -128,7 +158,7 @@ export class DomReactor {
     }
   }
 
-  private tryMatchPending(added: HTMLElement): void {
+  private tryMatchPending(added: Element): void {
     if (this.pending.size === 0) return;
     for (const [, entry] of this.pending) {
       if (entry.ref?.deref()) continue;
