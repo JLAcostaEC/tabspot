@@ -19,17 +19,12 @@ interface RovingState {
 }
 
 export class RovingManager {
-  private original = new WeakMap<HTMLElement, string | null>();
-  private managed = new Set<HTMLElement>();
+  private owners = new WeakMap<HTMLElement, { root: HTMLElement; original: string | null }>();
   private roots = new Map<HTMLElement, RovingState>();
 
   /** True if `el` is currently a roving-managed item of any root. */
   isManaged(el: HTMLElement): boolean {
-    return this.managed.has(el);
-  }
-
-  private snapshot(el: HTMLElement): void {
-    if (!this.original.has(el)) this.original.set(el, el.getAttribute("tabindex"));
+    return this.owners.has(el);
   }
 
   private setTab(el: HTMLElement, value: "0" | "-1"): void {
@@ -37,11 +32,35 @@ export class RovingManager {
   }
 
   private restore(el: HTMLElement): void {
-    const orig = this.original.get(el);
-    if (orig === undefined) return;
-    if (orig === null) el.removeAttribute("tabindex");
-    else el.setAttribute("tabindex", orig);
-    this.original.delete(el);
+    const owner = this.owners.get(el);
+    if (!owner) return;
+    if (owner.original === null) el.removeAttribute("tabindex");
+    else el.setAttribute("tabindex", owner.original);
+    this.owners.delete(el);
+  }
+
+  private takeOwnership(root: HTMLElement, el: HTMLElement): void {
+    const owner = this.owners.get(el);
+    if (!owner) {
+      this.owners.set(el, { root, original: el.getAttribute("tabindex") });
+      return;
+    }
+    if (owner.root === root) return;
+
+    // A moved item keeps its original tabindex until its new owner releases it.
+    const previous = this.roots.get(owner.root);
+    if (previous) {
+      previous.items.delete(el);
+      previous.skipped.delete(el);
+      if (previous.tabStop === el) {
+        const next = [...previous.items].find(
+          (item) => owner.root.contains(item) && !previous.skipped.has(item),
+        );
+        previous.tabStop = next ?? null;
+        if (next) this.setTab(next, "0");
+      }
+    }
+    owner.root = root;
   }
 
   /**
@@ -59,10 +78,13 @@ export class RovingManager {
     preferred: HTMLElement | null,
     skipped: ReadonlySet<HTMLElement> = new Set(),
   ): void {
-    const prev = this.roots.get(root);
-    if (prev) for (const el of prev.items) this.managed.delete(el);
-
     const set = new Set(items);
+    const prev = this.roots.get(root);
+    if (prev) {
+      for (const el of prev.items) {
+        if (!set.has(el)) this.restore(el);
+      }
+    }
     const canStop = (el: HTMLElement | null | undefined): boolean =>
       el != null && set.has(el) && !skipped.has(el);
     let stop: HTMLElement | null = null;
@@ -71,8 +93,7 @@ export class RovingManager {
     else stop = items.find((el) => !skipped.has(el)) ?? null;
 
     for (const el of items) {
-      this.snapshot(el);
-      this.managed.add(el);
+      this.takeOwnership(root, el);
       this.setTab(el, el === stop ? "0" : "-1");
     }
     this.roots.set(root, { items: set, skipped: new Set(skipped), tabStop: stop });
@@ -91,10 +112,7 @@ export class RovingManager {
   unregister(root: HTMLElement): void {
     const st = this.roots.get(root);
     if (!st) return;
-    for (const el of st.items) {
-      this.restore(el);
-      this.managed.delete(el);
-    }
+    for (const el of st.items) this.restore(el);
     this.roots.delete(root);
   }
 

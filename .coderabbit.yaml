@@ -1,0 +1,116 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: en-US
+tone_instructions: >-
+  Be concise and technical. Focus on keyboard navigation, focus management,
+  WAI-ARIA and public API stability. Skip formatting and lint findings already
+  covered by oxfmt or oxlint.
+early_access: false
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  review_status: true
+  commit_status: true
+  changed_files_summary: true
+  sequence_diagrams: false
+  estimate_code_review_effort: true
+  assess_linked_issues: true
+  related_issues: true
+  related_prs: true
+  suggested_labels: true
+  auto_apply_labels: false
+  suggested_reviewers: false
+  poem: false
+
+  auto_review:
+    enabled: false
+    auto_incremental_review: false
+    labels: ['coderabbit']
+    drafts: false
+    ignore_title_keywords:
+      - wip
+      - draft
+      - '[skip ci]'
+    base_branches:
+      - main
+
+  path_filters:
+    - '!pnpm-lock.yaml'
+    - '!dist/**'
+    - '!coverage/**'
+    - '!test-results/**'
+    - '!.vitest-attachments/**'
+
+  path_instructions:
+    - path: 'src/*.ts'
+      instructions: >-
+        Check keyboard handling across focus, marked, controlled and
+        activedescendant modes. Verify that handled keys prevent their native
+        action, unrelated keys fall through, and roving tabindex and active
+        markers are cleaned up when a root unregisters or the instance is
+        destroyed. Check dynamic root discovery and mutation handling for
+        stale state and duplicate registration. Keep module imports and
+        getTabspotAttributes safe for SSR.
+    - path: 'src/{index,types,parser}.ts'
+      instructions: >-
+        Check changes to the public exports, TypeScript options and serialized
+        data-tabspot declarations together. Existing valid declarations should
+        keep working, and the parser should reject malformed input with clear
+        diagnostics.
+    - path: 'src/tests/**/*.ts'
+      instructions: >-
+        Tests run in Chromium through Vitest browser mode. Prefer assertions
+        on observable behavior such as DOM focus, tabindex, active state and
+        navigation events. Wait for an observable condition or mutation
+        delivery instead of using fixed-duration sleeps.
+    - path: 'README.md'
+      instructions: >-
+        Check examples against the current public types and accepted
+        data-tabspot declarations. Verify descriptions of keyboard behavior
+        and root lifecycle against the implementation.
+    - path: 'package.json'
+      instructions: >-
+        Check that exports and types match the tsdown output and that build
+        and test tools stay in devDependencies.
+    - path: '.github/workflows/**'
+      instructions: >-
+        Check that workflow permissions are scoped to the job and that the
+        Node and pnpm versions match the package requirements.
+
+  finishing_touches:
+    unit_tests:
+      enabled: false
+
+  tools:
+    eslint:
+      enabled: false
+    oxc:
+      enabled: true
+    gitleaks:
+      enabled: true
+    markdownlint:
+      enabled: true
+    yamllint:
+      enabled: true
+    actionlint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    osvScanner:
+      enabled: true
+    github-checks:
+      enabled: true
+
+chat:
+  auto_reply: true
+  art: false
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - 'AGENTS.md'
+      - 'CONTRIBUTING.md'
+      - '.github/agents/*.md'

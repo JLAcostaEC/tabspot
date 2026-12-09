@@ -15,7 +15,7 @@ import {
   virtualHandlesBoundary,
 } from "./navigation.ts";
 import { DomReactor } from "./observer.ts";
-import { readTabspotConfig, TABSPOT_ATTR } from "./parser.ts";
+import { readTabspotConfig } from "./parser.ts";
 import { RovingManager } from "./roving.ts";
 import { buildRootTree, type CompiledRoot, type FocusableNode } from "./tree.ts";
 import {
@@ -42,6 +42,7 @@ export interface Engine {
   instance: TabspotInstance;
   logger: Logger;
   registerRoot(el: HTMLElement, opts: TabspotRootOptions): void;
+  discoverRoot(el: HTMLElement): void;
   unregisterRoot(el: HTMLElement): void;
   hasRoot(el: HTMLElement): boolean;
   /** Iterate over all registered root elements. */
@@ -52,6 +53,7 @@ export interface Engine {
   invalidate(el: HTMLElement): void;
   /** Mark a specific root as dirty (used by the reactor after batch dedupe). */
   markRootDirty(rootEl: HTMLElement): void;
+  retryPendingControllers(changedDeclarations: ReadonlySet<HTMLElement>): void;
   /** True if `el`'s tabindex is currently managed by roving (observer ignores it). */
   isRovingManaged(el: HTMLElement): boolean;
   /** Empty the cursor of a registered non-`focus` root. False if not applicable. */
@@ -115,12 +117,24 @@ export function tabspot(options: TabspotOptions = {}): TabspotInstance {
   // Maps a root to its activation controller (for routing keydown that fires on
   // an activedescendant controller living outside the root subtree).
   const controllers = new Map<HTMLElement, HTMLElement>();
+  const pendingControllers = new Map<HTMLElement, string>();
 
   // Build a root's tree and apply the activation effect: roving tabindex for
   // `focus`, or an initial active item + marker for the other modes.
   function compileRoot(rootEl: HTMLElement): CompiledRoot | null {
     const compiled = buildRootTree(rootEl);
     if (!compiled) return null;
+    const wasWaitingForController = pendingControllers.has(rootEl);
+    const activation = compiled.root.mover?.activation;
+    if (
+      typeof activation === "object" &&
+      activation.mode === "activedescendant" &&
+      !compiled.activation.controller
+    ) {
+      pendingControllers.set(rootEl, activation.controller);
+    } else {
+      pendingControllers.delete(rootEl);
+    }
     // Build diagnostics: shown when the global debug OR this root's own debug is
     // on (root.debug scopes diagnostics to a single widget).
     if (compiled.warnings.length > 0 && (logger.level || compiled.root.opts.debug)) {
@@ -161,6 +175,13 @@ export function tabspot(options: TabspotOptions = {}): TabspotInstance {
       const active = activationManager.getActive(rootEl);
       if (active && !compiled.byElement.has(active)) {
         activationManager.setActive(rootEl, compiled.activation, null);
+      } else if (
+        active &&
+        wasWaitingForController &&
+        compiled.activation.mode === "activedescendant" &&
+        compiled.activation.controller
+      ) {
+        activationManager.setActive(rootEl, compiled.activation, active);
       }
     }
     return compiled;
@@ -398,11 +419,25 @@ export function tabspot(options: TabspotOptions = {}): TabspotInstance {
       state.roots.set(el, compiled);
       logger.basic("root registered", { el, opts });
     },
+    discoverRoot(el) {
+      if (state.roots.has(el)) return;
+      const config = readTabspotConfig(el);
+      if (!config?.root) return;
+      for (const rootEl of state.roots.keys()) {
+        if (rootEl.contains(el) || el.contains(rootEl)) {
+          logger.warn("discovery: skipping root that overlaps a registered root", { el });
+          return;
+        }
+      }
+      engine.registerRoot(el, config.root);
+    },
     unregisterRoot(el) {
       state.roots.delete(el);
+      pendingVirtual.delete(el);
       rovingManager.unregister(el);
       activationManager.unregister(el);
       controllers.delete(el);
+      pendingControllers.delete(el);
     },
     hasRoot: (el) => state.roots.has(el),
     rootElements: () => state.roots.keys(),
@@ -425,6 +460,18 @@ export function tabspot(options: TabspotOptions = {}): TabspotInstance {
       if (compiled) {
         compiled.dirty = true;
         logger.full("root marked dirty (batched)", { rootEl });
+      }
+    },
+    retryPendingControllers(changedDeclarations) {
+      for (const [el, selector] of pendingControllers) {
+        if (
+          !changedDeclarations.has(el) &&
+          !(document.querySelector(selector) instanceof HTMLElement)
+        ) {
+          continue;
+        }
+        const compiled = compileRoot(el);
+        if (compiled) state.roots.set(el, compiled);
       }
     },
     isRovingManaged: (el) => rovingManager.isManaged(el),
@@ -565,6 +612,7 @@ export function tabspot(options: TabspotOptions = {}): TabspotInstance {
       rovingManager.destroyAll();
       activationManager.destroyAll();
       controllers.clear();
+      pendingControllers.clear();
       pendingVirtual.clear();
       state.roots.clear();
       state.listener = undefined;
@@ -633,29 +681,6 @@ export function tabspot(options: TabspotOptions = {}): TabspotInstance {
 
   state.reactor = new DomReactor(engine);
   state.reactor.start();
-
-  // Pick up any roots already in the DOM declared via data-tabspot { root: ... }.
-  // Skip roots nested inside another already-registered root (a node can only
-  // belong to a single root).
-  document.querySelectorAll<HTMLElement>(`[${TABSPOT_ATTR}]`).forEach((el) => {
-    const cfg = readTabspotConfig(el);
-    if (!cfg?.root) return;
-    let ancestor: HTMLElement | null = el.parentElement;
-    let nested = false;
-    while (ancestor) {
-      if (state.roots.has(ancestor)) {
-        nested = true;
-        break;
-      }
-      ancestor = ancestor.parentElement;
-    }
-    if (nested) {
-      logger.warn("bootstrap: skipping root nested inside another root", { el });
-      return;
-    }
-    const compiled = compileRoot(el);
-    if (compiled) state.roots.set(el, compiled);
-  });
 
   singleton = { engine, state };
   logger.basic("engine started", { options });
