@@ -149,6 +149,9 @@ export class DomReactor {
       if (el instanceof HTMLElement) this.engine.discoverRoot(el);
     }
     for (const host of addedHosts) this.tryMatchPending(host);
+    if (addedHosts.size > 0 || changedDeclarations.size > 0) {
+      this.engine.retryPendingControllers(changedDeclarations);
+    }
 
     if (dirtyRoots.size > 0 || addedHosts.size > 0) {
       this.engine.logger.full("mutations processed", {

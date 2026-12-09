@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { setTabspotAttributes, tabspot } from "../index.ts";
+import { setTabspotActive, setTabspotAttributes, tabspot } from "../index.ts";
 import { press } from "./fixtures/context.ts";
 
 let instance: ReturnType<typeof tabspot>;
@@ -181,6 +181,60 @@ describe("dynamic declarative roots", () => {
 
     expect(registered).toEqual([{ el: outer, opts: {} }]);
   });
+
+  it.each([false, true])("binds a late activation controller (active: %s)", async (activate) => {
+    document.body.innerHTML = `
+      <ul data-tabspot='{"root":{},"mover":{"axis":"vertical","items":"li",
+        "activation":{"mode":"activedescendant","controller":"#late-controller"}}}'>
+        <li id="late-a">A</li>
+        <li id="late-b">B</li>
+      </ul>`;
+    await Promise.resolve();
+    if (activate) expect(setTabspotActive(document.getElementById("late-a")!).ok).toBe(true);
+
+    const controller = document.createElement("input");
+    controller.id = "late-controller";
+    document.body.append(controller);
+    await Promise.resolve();
+
+    expect(controller.getAttribute("aria-activedescendant")).toBe(activate ? "late-a" : null);
+    press(controller, "ArrowDown");
+    expect(controller.getAttribute("aria-activedescendant")).toBe(activate ? "late-b" : "late-a");
+    expect(document.activeElement).toBe(controller);
+  });
+
+  it.each([false, true])(
+    "transfers roving ownership (remove old root immediately: %s)",
+    async (removeImmediately) => {
+      document.body.innerHTML = `
+      <div data-tabspot='${config}'>
+        <button tabindex="-1">Move me</button>
+        <button>Stay</button>
+      </div>`;
+      const oldRoot = document.body.firstElementChild!;
+      const [item, remaining] = oldRoot.querySelectorAll("button");
+      await Promise.resolve();
+      expect(item.tabIndex).toBe(0);
+
+      const newRoot = document.createElement("div");
+      newRoot.setAttribute("data-tabspot", config);
+      newRoot.append(item);
+      document.body.append(newRoot);
+      if (removeImmediately) oldRoot.remove();
+      await Promise.resolve();
+
+      expect(item.tabIndex).toBe(0);
+      if (!removeImmediately) {
+        expect(remaining.tabIndex).toBe(0);
+        oldRoot.remove();
+        await Promise.resolve();
+        expect(item.tabIndex).toBe(0);
+      }
+      newRoot.remove();
+      await Promise.resolve();
+      expect(item.getAttribute("tabindex")).toBe("-1");
+    },
+  );
 
   it("cleans up on removal and registers only once per mount", async () => {
     instance.destroy();
