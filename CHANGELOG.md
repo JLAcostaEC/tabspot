@@ -1,5 +1,11 @@
 # tabspot
 
+## 0.8.2
+
+### Patch Changes
+
+- [#47](https://github.com/JLAcostaEC/tabspot/pull/47) [`4993553`](https://github.com/JLAcostaEC/tabspot/commit/49935537cdf876c917abb3f96ae76c767f27d375) Thanks [@JLAcostaEC](https://github.com/JLAcostaEC)! - fix: discover declarative roots after initialization
+
 ## 0.8.1
 
 ### Patch Changes
